@@ -60,7 +60,7 @@ services:
   # (remove ports when using host networking)
 
   nginx-proxmox:
-    image: nginx:stable-alpine
+    image: nginx:1.30.8-alpine
     container_name: proxclient-nginx-proxmox
     depends_on:
       certs:
