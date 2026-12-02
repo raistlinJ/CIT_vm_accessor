@@ -77,9 +77,9 @@ Nginx forwards application traffic to host loopback port 8080 and `/spice/ws` to
 
 Compose sets `PUBLIC_SCHEME=https` so Waitress knows the browser uses HTTPS even though Nginx forwards plain HTTP. Nginx preserves the browser's host and port. Both hostname and IP URLs work; the Proxmox API address entered at login is independent of the browser URL.
 
-The proxy image is pinned to Nginx 1.30.5, which includes the fix for
-[CVE-2026-42533](https://nginx.org/en/security_advisories.html) (fixed in stable
-1.30.4 and later). Keep this pin current when applying future security updates.
+The proxy image is pinned to Nginx 1.30.8, which includes the fixes from the
+November 18 and 23, 2026 security releases.
+[Nginx security advisories](https://nginx.org/en/security_advisories.html)
 
 When upgrading an existing installation, pull the pinned proxy image, rebuild
 the app, and recreate the proxy so both the image and configuration are updated.
@@ -94,7 +94,7 @@ docker compose exec nginx-proxmox nginx -t
 docker compose exec nginx-proxmox nginx -v
 ```
 
-Verify that the running proxy reports `nginx/1.30.5`, then rerun the vulnerability
+Verify that the running proxy reports `nginx/1.30.8`, then rerun the vulnerability
 scan against the same host and port. Updating this repository alone does not
 patch a running deployment.
 
