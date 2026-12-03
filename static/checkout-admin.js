@@ -1,6 +1,7 @@
 (function () {
   const root=document.getElementById('checkout-admin');
   const poolSelect=document.getElementById('admin-pool');
+  const accountActions=document.getElementById('admin-account-actions');
   const feedback=document.getElementById('admin-feedback');
   let pools=[],pool=null,busy=false;
   const policyDefaults={allowed_email_patterns:[],allowed_subnets:[],subnet_checkout_limit:0,ipv4_prefix:24,ipv6_prefix:64,global_delay_seconds:0,subnet_delay_seconds:0};
@@ -17,7 +18,7 @@
   function rows(){
     const filter=document.getElementById('admin-filter').value.toLowerCase();
     const body=document.querySelector('#admin-accounts tbody');
-    body.innerHTML=Object.entries(pool?.accounts||{}).filter(([name,a])=>(name+' '+(a.name||'')+' '+(a.email||'')).toLowerCase().includes(filter)).map(([name,a])=>`<tr><td style="padding:.6rem; border-top:1px solid var(--muted)"><input type="checkbox" data-account="${esc(name)}" aria-label="Select ${esc(name)}" style="width:auto; margin:0"></td><td style="padding:.6rem; border-top:1px solid var(--muted); overflow-wrap:anywhere">${esc(name)}${a.password_rotated?'<div class="muted" style="font-size:.7rem">Legacy password differs</div>':''}</td><td style="padding:.6rem; border-top:1px solid var(--muted)">${a.releasing?'Release pending':a.awaiting_checkout?'Available (awaiting checkout)':a.login_disabled?'Disabled':a.email?'Checked out':a.eligible?'Available':'Permanent'}</td><td style="padding:.6rem; border-top:1px solid var(--muted); overflow-wrap:anywhere">${esc(a.name||'—')}</td><td style="padding:.6rem; border-top:1px solid var(--muted); overflow-wrap:anywhere">${esc(a.email||'—')}</td><td style="padding:.6rem; border-top:1px solid var(--muted)">${(a.checked_out_at||a.assigned_at)?esc(new Date((a.checked_out_at||a.assigned_at)*1000).toLocaleString()):'—'}</td><td style="padding:.6rem; border-top:1px solid var(--muted)">${esc(a.checkout_ip||'—')}</td><td style="padding:.6rem; border-top:1px solid var(--muted)">${a.relinquished_at?esc(new Date(a.relinquished_at*1000).toLocaleString()):'—'}</td></tr>`).join('');
+    body.innerHTML=Object.entries(pool?.accounts||{}).filter(([name,a])=>(name+' '+(a.name||'')+' '+(a.email||'')).toLowerCase().includes(filter)).map(([name,a])=>`<tr><td style="padding:.6rem; border-top:1px solid var(--muted)"><input type="checkbox" data-account="${esc(name)}" aria-label="Select ${esc(name)}" style="width:auto; margin:0"></td><td style="padding:.6rem; border-top:1px solid var(--muted); overflow-wrap:anywhere">${esc(name)}${a.password_rotated?'<div class="muted" style="font-size:.7rem">Legacy password differs</div>':''}</td><td style="padding:.6rem; border-top:1px solid var(--muted)">${a.releasing?'Release pending':a.awaiting_checkout?'Available (awaiting checkout)':a.login_disabled?'Disabled':a.email?'Checked out':a.eligible?'Available':'Checkout off'}</td><td style="padding:.6rem; border-top:1px solid var(--muted); overflow-wrap:anywhere">${esc(a.name||'—')}</td><td style="padding:.6rem; border-top:1px solid var(--muted); overflow-wrap:anywhere">${esc(a.email||'—')}</td><td style="padding:.6rem; border-top:1px solid var(--muted)">${(a.checked_out_at||a.assigned_at)?esc(new Date((a.checked_out_at||a.assigned_at)*1000).toLocaleString()):'—'}</td><td style="padding:.6rem; border-top:1px solid var(--muted)">${esc(a.checkout_ip||'—')}</td><td style="padding:.6rem; border-top:1px solid var(--muted)">${a.relinquished_at?esc(new Date(a.relinquished_at*1000).toLocaleString()):'—'}</td></tr>`).join('');
     body.querySelectorAll('[data-account]').forEach(box=>box.addEventListener('change',updateSelection));
     document.getElementById('admin-select-all').checked=false;
     updateSelection();
@@ -62,13 +63,13 @@
     const all=document.getElementById('admin-select-all');
     all.checked=!!boxes.length&&count===boxes.length;
     all.indeterminate=count>0&&count<boxes.length;
-    root.querySelectorAll('[data-action-menu]').forEach(menu=>menu.disabled=busy||!pool||!count);
+    accountActions.disabled=busy||!pool||!count;
   }
   document.getElementById('admin-select-all').addEventListener('change',event=>{
     root.querySelectorAll('[data-account]').forEach(box=>box.checked=event.target.checked);updateSelection();
   });
-  root.querySelectorAll('[data-action-menu]').forEach(menu=>menu.addEventListener('change',()=>{
-    const action=menu.value;menu.value='';
+  accountActions.addEventListener('change',()=>{
+    const action=accountActions.value;accountActions.value='';
     if(!action)return;
     return run(async()=>{
       if(!pool)return;
@@ -76,12 +77,13 @@
       if(!usernames.length)throw new Error('Select at least one account.');
       let email;
       if(action==='assign'){if(usernames.length!==1)throw new Error('Select one account to assign.');email=prompt('Email address:');if(!email)return;}
-      if((action==='release'||action==='remove')&&!confirm(action==='release'?`Relinquish ${usernames.length} selected account(s)? Users will be signed out and their AccessForge access will be disabled until enabled again.`:`Remove ${usernames.length} unassigned account(s) from this checkout pool?`))return;
+      if(action==='release'&&!confirm(`Relinquish ${usernames.length} selected account(s)? Users will be signed out and their AccessForge access will be disabled until enabled again.`))return;
+      if(action==='remove'&&!confirm(`Remove ${usernames.length} unassigned account(s) from this checkout pool? These accounts can then sign in through AccessForge with valid Proxmox credentials.`))return;
       const data=await api('/pools/'+encodeURIComponent(pool.id),'POST',{action,usernames,email});
       await refresh();const errors=(data.results||[]).filter(row=>!row.released);
-      const success={enable:'Selected accounts marked On-Demand.',disable:'Selected accounts marked Permanent.',assign:'Account assigned.',release:'Selected accounts relinquished. Their AccessForge access remains disabled.',remove:'Selected accounts removed.'}[action]||'Accounts updated.';
+      const success={enable:'Selected accounts marked On-Demand.',assign:'Account assigned.',release:'Selected accounts relinquished. Their AccessForge access remains disabled.',remove:'Selected accounts removed.'}[action]||'Accounts updated.';
       message(errors.length?errors.map(row=>`${row.username}: ${row.error}`).join(' '):success,!!errors.length);
     });
-  }));
+  });
   run(refresh);
 })();

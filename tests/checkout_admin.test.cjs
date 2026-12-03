@@ -5,7 +5,7 @@ const test=require('node:test');
 const source=fs.readFileSync('static/checkout-admin.js','utf8');
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 async function harness(){
-  const elements=new Map(),calls=[];let confirmation=true,email='student@example.edu',override;
+  const elements=new Map(),calls=[],confirmations=[];let confirmation=true,email='student@example.edu',override;
   class Element{
     constructor(id=''){this.id=id;this.value='';this.textContent='';this.dataset={};this.checked=false;this.disabled=false;this.listeners={};this.boxes=[];}
     addEventListener(type,fn){this.listeners[type]=fn;}
@@ -15,7 +15,6 @@ async function harness(){
     replaceChildren(...children){if(!children.some(child=>child.value===this.value))this.value=children[0]?.value||'';}
     querySelectorAll(selector){
       if(selector==='button,select')return [...elements.values()].filter(el=>el.id!=='tbody');
-      if(selector==='[data-action-menu]')return [el('admin-credential-type'),el('admin-account-actions')];
       return el('tbody').boxes.filter(box=>!selector.includes(':checked')||box.checked);
     }
   }
@@ -24,35 +23,37 @@ async function harness(){
   const pool={id:'lab',name:'Networking',enabled:true,verify_email:false,secret_set:true,login_management_ready:true,
     accounts:{'student01@pve':{eligible:true},'student02@pve':{eligible:true}}};
   const context={document:{getElementById:el,querySelector:()=>el('tbody'),createElement:()=>new Element()},
-    prompt:()=>email,confirm:()=>confirmation,fetch:async(url,options={})=>{
+    prompt:()=>email,confirm:text=>{confirmations.push(text);return confirmation;},fetch:async(url,options={})=>{
       calls.push({url,options,body:options.body?JSON.parse(options.body):undefined});
       if(override){const result=override(url,options);if(result)return result;}
       return {ok:true,json:async()=>url.endsWith('/pools')?{pools:[pool]}:{checkout:pool,results:[]}};
     }};
   vm.runInNewContext(source,context);await settle();
-  return {el,calls,pool,confirm:value=>confirmation=value,email:value=>email=value,override:fn=>override=fn,
+  return {el,calls,pool,confirmations,confirm:value=>confirmation=value,email:value=>email=value,override:fn=>override=fn,
     select:async index=>{const box=el('tbody').boxes[index];box.checked=true;await box.fire('change');},
     action:async(menu,action)=>{el(menu).value=action;await el(menu).fire('change');}};
 }
 
-test('account menus require a selection and use SCE-web credential-type names',async()=>{
-  const h=await harness();assert.equal(h.el('admin-credential-type').disabled,true);assert.equal(h.el('admin-account-actions').disabled,true);
-  await h.select(0);assert.equal(h.el('admin-selection-count').textContent,'1 selected');assert.equal(h.el('admin-credential-type').disabled,false);
-  await h.action('admin-credential-type','disable');
-  assert.deepEqual(h.calls.find(call=>call.body?.action==='disable').body,{action:'disable',usernames:['student01@pve']});
-  assert.equal(h.el('admin-credential-type').value,'');assert.equal(h.el('admin-credential-type').disabled,true);
-  assert.equal(h.el('admin-feedback').textContent,'Selected accounts marked Permanent.');
-  await h.select(1);await h.action('admin-credential-type','enable');
-  assert.deepEqual(h.calls.find(call=>call.body?.action==='enable').body,{action:'enable',usernames:['student02@pve']});
+test('the Accounts menu requires a selection and offers Mark On-Demand',async()=>{
+  const h=await harness();assert.equal(h.el('admin-account-actions').disabled,true);
+  await h.select(0);assert.equal(h.el('admin-selection-count').textContent,'1 selected');assert.equal(h.el('admin-account-actions').disabled,false);
+  await h.action('admin-account-actions','enable');
+  assert.deepEqual(h.calls.find(call=>call.body?.action==='enable').body,{action:'enable',usernames:['student01@pve']});
+  assert.equal(h.el('admin-account-actions').value,'');assert.equal(h.el('admin-account-actions').disabled,true);
   assert.equal(h.el('admin-feedback').textContent,'Selected accounts marked On-Demand.');
   const page=fs.readFileSync('templates/checkout_admin.html','utf8');
-  for(const label of ['Mark Permanent','Mark On-Demand','Assign','Relinquish','Remove'])assert.ok(page.includes(`>${label}</option>`));
-  assert.doesNotMatch(page,/Allow selected|Stop selected checkouts|Remove selected|Relinquish selected accounts<\/button>/);
+  const actions=page.match(/<select id="admin-account-actions"[\s\S]*?<\/select>/)[0];
+  for(const label of ['Mark On-Demand','Assign','Relinquish','Remove'])assert.ok(actions.includes(`>${label}</option>`));
+  assert.doesNotMatch(page,/Mark Permanent|admin-credential-type|Allow selected|Stop selected checkouts|Remove selected|Relinquish selected accounts<\/button>/);
 });
 
 test('Relinquish and Remove retain confirmation and reset their combobox after Cancel',async()=>{
   const h=await harness();await h.select(0);h.confirm(false);
   await h.action('admin-account-actions','release');assert.equal(h.calls.filter(call=>call.options.method==='POST').length,0);
+  assert.equal(h.el('admin-account-actions').value,'');assert.equal(h.el('admin-account-actions').disabled,false);
+  await h.action('admin-account-actions','remove');
+  assert.match(h.confirmations.at(-1),/sign in through AccessForge with valid Proxmox credentials/);
+  assert.equal(h.calls.filter(call=>call.options.method==='POST').length,0);
   assert.equal(h.el('admin-account-actions').value,'');assert.equal(h.el('admin-account-actions').disabled,false);
   h.confirm(true);await h.action('admin-account-actions','remove');
   assert.deepEqual(h.calls.find(call=>call.body?.action==='remove').body,{action:'remove',usernames:['student01@pve']});
@@ -113,11 +114,13 @@ test('checkout restrictions load, save all policy controls, and reset for a proj
   assert.equal(h.el('admin-policy-ipv4_prefix').value,24);
 });
 
-test('available accounts awaiting checkout are distinct from disabled accounts',async()=>{
+test('the account table reports checkout availability and login status',async()=>{
   const h=await harness();
   h.pool.accounts['student01@pve']={eligible:true,login_disabled:true,awaiting_checkout:true};
   h.pool.accounts['student02@pve']={eligible:true,login_disabled:true,awaiting_checkout:false};
+  h.pool.accounts['student03@pve']={eligible:false};
   await h.el('admin-refresh').fire();
   assert.match(h.el('tbody').innerHTML,/Available \(awaiting checkout\)/);
   assert.match(h.el('tbody').innerHTML,/>Disabled<\/td>/);
+  assert.match(h.el('tbody').innerHTML,/>Checkout off<\/td>/);
 });

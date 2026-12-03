@@ -32,13 +32,9 @@
       <p id="admin-policy-note" class="muted" style="margin-bottom:0"></p>
     </div>
     <div class="bulk-actions" style="display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; margin:1rem 0" role="group" aria-label="Selected account actions">
-      <select id="admin-credential-type" data-action-menu aria-label="Mark Credential Type" style="width:auto; margin:0" disabled>
-        <option value="" disabled selected>Mark Credential Type</option>
-        <option value="disable">Mark Permanent</option>
-        <option value="enable">Mark On-Demand</option>
-      </select>
-      <select id="admin-account-actions" data-action-menu aria-label="Accounts" style="width:auto; margin:0" disabled>
+      <select id="admin-account-actions" aria-label="Accounts" style="width:auto; margin:0" disabled>
         <option value="" disabled selected>Accounts</option>
+        <option value="enable">Mark On-Demand</option>
         <option value="assign">Assign</option>
         <option value="release">Relinquish</option>
         <option value="remove">Remove</option>
@@ -81,6 +77,6 @@
   <p id="admin-feedback" role="status" aria-live="polite"></p>
 </div>
 
-<script src="/static/checkout-admin.js?v=20261107-neutral-wording" defer></script>
+<script src="/static/checkout-admin.js?v=20261202-account-actions" defer></script>
 {% endif %}
 {% endblock %}
