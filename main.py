@@ -1712,27 +1712,35 @@ def read_vm_description(vmid, cookies, headers, fetch):
   return config.json()['data'].get('description')
 
 
-def read_vm_clipboard(vmid, cookies, headers, fetch):
+def read_vm_accessforge_metadata(vmid, cookies, headers, fetch):
   description = read_vm_description(vmid, cookies, headers, fetch)
   metadata = parse_accessforge_metadata(description, default={})
   if metadata is None:
-    raise ValueError('Invalid AccessForge clipboard settings')
-  return parse_clipboard_policy(metadata)
+    raise ValueError('Invalid AccessForge VM settings')
+  return metadata
+
+
+def read_vm_clipboard(vmid, cookies, headers, fetch):
+  return parse_clipboard_policy(read_vm_accessforge_metadata(vmid, cookies, headers, fetch))
 
 
 @app.get('/api/spice/<int:vmid>/clipboard')
 @require_session(api=True)
 def vm_clipboard_usage(vmid):
+  screenshot_allowed = False
   try:
     cookies = {'PVEAuthCookie': session['pve_ticket']}
     headers = {'CSRFPreventionToken': session.get('pve_csrf')}
-    policy = read_vm_clipboard(vmid, cookies, headers, proxmox_get)
+    metadata = read_vm_accessforge_metadata(vmid, cookies, headers, proxmox_get)
+    screenshot_allowed = metadata.get('screenshot', True) is True
+    policy = parse_clipboard_policy(metadata)
     cluster = proxmox_cluster_key(session.get('pve_host', PROXMOX_HOST), session.get('pve_port', PROXMOX_PORT))
-    result = jsonify(clipboard=clipboard_store().snapshot(cluster, vmid, policy))
-    result.headers['Cache-Control'] = 'no-store'
-    return result
+    result = jsonify(clipboard=clipboard_store().snapshot(cluster, vmid, policy), screenshot=screenshot_allowed)
   except (requests.RequestException, ValueError, KeyError, TypeError, StopIteration, OSError, sqlite3.Error):
-    return jsonify(error='Clipboard usage is unavailable. Check VM access and persistent storage.'), 503
+    result = jsonify(error='Clipboard usage is unavailable. Check VM access and persistent storage.', screenshot=screenshot_allowed)
+    result.status_code = 503
+  result.headers['Cache-Control'] = 'no-store'
+  return result
 
 
 def resolve_proxmox_addresses(host):

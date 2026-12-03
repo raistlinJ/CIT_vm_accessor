@@ -464,7 +464,12 @@ def test_browser_renders_guest_accepts_input_and_reconnects(certificates, monkey
                   return Array.from(context.getImageData(10, 10, 1, 1).data);
                 }""", base64.b64encode(png).decode())
                 assert screenshot_pixel == [40, 80, 120, 255]
-                expect(page.get_by_role("button", name="Take screenshot", exact=True)).to_be_enabled()
+                screenshot = page.get_by_role("button", name="Take screenshot", exact=True)
+                expect(screenshot).to_be_enabled()
+                clipboard_settings['screenshot'] = False
+                expect(screenshot).to_be_disabled()
+                clipboard_settings['screenshot'] = True
+                expect(screenshot).to_be_enabled()
                 page.screenshot(path=str(tmp_path / "spice-small-drawer.png"))
                 page.get_by_role("button", name="Close console controls").click()
                 expect(page.locator("#console-controls")).to_be_hidden()

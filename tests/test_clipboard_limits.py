@@ -34,6 +34,7 @@ def test_vm_without_clipboard_settings_allows_both_directions(client, tmp_path, 
     with patch.object(main, 'proxmox_get', side_effect=[vm_resources(), response({'description': notes})]):
         result = client.get('/api/spice/101/clipboard')
     assert result.status_code == 200
+    assert result.json['screenshot'] is True
     for rule in result.json['clipboard'].values():
         assert rule['enabled'] is True and rule['limit'] is None and rule['remaining'] is None
 
@@ -44,7 +45,20 @@ def test_vm_without_clipboard_settings_allows_both_directions(client, tmp_path, 
 def test_malformed_clipboard_settings_remain_unavailable(client, tmp_path, monkeypatch, notes):
     monkeypatch.setitem(main.app.config, 'CHECKOUT_DATA_DIR', str(tmp_path))
     with patch.object(main, 'proxmox_get', side_effect=[vm_resources(), response({'description': notes})]):
-        assert client.get('/api/spice/101/clipboard').status_code == 503
+        result = client.get('/api/spice/101/clipboard')
+    assert result.status_code == 503
+    assert result.json['screenshot'] is False
+
+
+@pytest.mark.parametrize(('value', 'allowed'), [(True, True), (False, False), ('true', False)])
+def test_screenshot_policy_is_independent_of_clipboard_storage(client, value, allowed):
+    notes = json.dumps({'AccessForge': {'screenshot': value}})
+    with patch.object(main, 'proxmox_get', side_effect=[vm_resources(), response({'description': notes})]), \
+            patch.object(main, 'clipboard_store', side_effect=OSError):
+        result = client.get('/api/spice/101/clipboard')
+    assert result.status_code == 503
+    assert result.json['screenshot'] is allowed
+    assert result.headers['Cache-Control'] == 'no-store'
 
 
 def test_explicit_disabled_direction_and_its_limit_are_preserved():

@@ -288,12 +288,14 @@ function refreshClipboardUsage() {
 }
 
 async function fetchClipboardUsage(request) {
+  let screenshot = false;
   try {
     const response = await fetch(`/api/spice/${document.body.dataset.vmid}/clipboard`, {
       credentials: 'same-origin', cache: 'no-store', signal: request.controller.signal,
     });
     const data = await response.json();
     if (clipboardUsageRequest !== request) return false;
+    screenshot = data.screenshot === true;
     if (!response.ok || !data.clipboard) throw new Error('Clipboard allowance unavailable');
     const previous = clipboardPolicy;
     clipboardPolicy = data.clipboard;
@@ -317,6 +319,11 @@ async function fetchClipboardUsage(request) {
     clipboardPolicy = null;
     applyClipboardPolicy();
     return false;
+  } finally {
+    if (clipboardUsageRequest === request) {
+      screenshotAllowed = screenshot;
+      updateScreenshotButton();
+    }
   }
 }
 const MAX_VM_FILE_BYTES = 1024 * 1024 * 1024;
@@ -335,6 +342,7 @@ let connectTimer;
 let guestClipboard = null;
 let lastGuestSize = null;
 let takingScreenshot = false;
+let screenshotAllowed = false;
 let powerRequest = null;
 let connectionIntent = 0;
 const backlogRecoveries = [];
@@ -719,6 +727,7 @@ function stop() {
   clipboardSendPending = false;
   clipboardUsageRequest?.controller.abort();
   clipboardUsageRequest = null;
+  screenshotAllowed = false;
   clearTimeout(clipboardReceiveTimer);
   clipboardPolicy = null;
   renderClipboardAllowances();
@@ -761,9 +770,14 @@ function stop() {
   clipboardPolicyStatus.dataset.blocked = 'true';
 }
 
+function updateScreenshotButton(canvas = screen.querySelector('canvas')) {
+  screenshotButton.disabled = !screenshotAllowed || takingScreenshot || !canvas?.width || !canvas?.height;
+  screenshotButton.title = screenshotAllowed ? 'Download the VM display as a full-resolution PNG' : 'Screenshot access is disabled or unavailable for this VM';
+}
+
 function fitDisplay() {
   const canvas = screen.querySelector('canvas');
-  screenshotButton.disabled = takingScreenshot || !canvas?.width || !canvas?.height;
+  updateScreenshotButton(canvas);
   if (!canvas) {
     viewport.style.width = viewport.style.height = '0px';
     screen.style.transform = '';
@@ -955,12 +969,18 @@ reconnect.addEventListener('click', () => { connectionIntent++; backlogRecoverie
 fallback.addEventListener('click', stop);
 screenshotButton.addEventListener('click', async () => {
   const canvas = screen.querySelector('canvas');
-  if (takingScreenshot || !canvas?.width || !canvas?.height) return;
+  if (!screenshotAllowed || takingScreenshot || !canvas?.width || !canvas?.height) return;
   const attempt = generation;
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   takingScreenshot = true;
   screenshotButton.disabled = true;
   try {
+    await refreshClipboardUsage();
+    if (attempt !== generation) return;
+    if (!screenshotAllowed) {
+      showStatus('Screenshot access is disabled or unavailable for this VM.', true);
+      return;
+    }
     // Capture the visible monitor at native resolution, independently of CSS scale.
     const monitor = canvas.spiceMonitor;
     const originX = monitor?.x || 0;
@@ -993,7 +1013,7 @@ screenshotButton.addEventListener('click', async () => {
       context.restore();
     }
     const blob = await new Promise(resolve => snapshot.toBlob(resolve, 'image/png'));
-    if (attempt !== generation) return;
+    if (attempt !== generation || !screenshotAllowed) return;
     if (!blob) throw new Error('PNG encoding failed');
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
