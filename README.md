@@ -4,17 +4,18 @@
 
 SCE-web's **VM Manager → Clipboard Access** configures clipboard access and
 optional character allowances separately for client → VM and VM → client. The
-SPICE bridge checks current VM Notes before forwarding clipboard text and
-atomically charges Unicode code points to a persistent count shared by all
-logins and workers. Over-limit transfers are dropped in full, without charging
+AccessForge checks current VM Notes and counts Unicode code points on
+**Copy to VM** or when text is retrieved from the VM. The count is persistent
+and shared by all logins and workers. Over-limit transfers are dropped in full, without charging
 characters or disconnecting the display. Clipboard text is never written to
 the accounting database.
 
 The clipboard panel shows remaining characters in both directions. While either
 direction has a limit, both automatic sharing switches are disabled. Limited
 VM → client transfers require **Get VM text**, followed by **Copy to clipboard**.
-Copying text inside the VM alone does not consume a limited allowance. Reusing
-text already received by the browser does not consume another allowance.
+**Copy to VM** has a five-second cooldown. Copying and pasting inside the VM,
+including repeated pastes of text sent through AccessForge, uses no allowance.
+Reusing text already received by the browser uses no additional allowance.
 
 Counts live in `clipboard_usage.sqlite3` under `CHECKOUT_DATA_DIR` (default:
 `data` beside the app). Preserve this volume across restarts and share it across

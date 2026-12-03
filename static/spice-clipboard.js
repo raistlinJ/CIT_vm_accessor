@@ -141,11 +141,11 @@ export class ClipboardSpiceConnection extends SpiceMainConn {
     return true;
   }
 
-  offerClipboard(text) {
+  offerClipboard(text, {approved = false} = {}) {
     if (!this.clipboardReady) throw new Error('Clipboard sharing requires a connected SPICE guest agent.');
     const rule = this.clipboardRule('to_vm');
     if (!rule.enabled) throw new Error('Client to VM clipboard access is disabled.');
-    if (clipboardExceedsAllowance(text, rule.remaining)) return false;
+    if (!approved && clipboardExceedsAllowance(text, rule.remaining)) return false;
     if (new TextEncoder().encode(text).length > MAX_CLIPBOARD_BYTES) {
       throw new Error('Clipboard text is limited to 1 MiB. Send a smaller selection.');
     }
@@ -236,8 +236,7 @@ export class ClipboardSpiceConnection extends SpiceMainConn {
     const type = data.getUint32(prefix, true);
     if (kind === C.VD_AGENT_CLIPBOARD_REQUEST) {
       const rule = this.clipboardRule('to_vm');
-      const available = type === C.VD_AGENT_CLIPBOARD_UTF8_TEXT && this.localClipboard !== null && rule.enabled &&
-        !clipboardExceedsAllowance(this.localClipboard, rule.remaining);
+      const available = type === C.VD_AGENT_CLIPBOARD_UTF8_TEXT && this.localClipboard !== null && rule.enabled;
       this.send_agent_message(C.VD_AGENT_CLIPBOARD, new SpiceMsgClipboardSend(
         available ? C.VD_AGENT_CLIPBOARD_UTF8_TEXT : C.VD_AGENT_CLIPBOARD_NONE,
         available ? this.localClipboard : '', this.agent_caps));

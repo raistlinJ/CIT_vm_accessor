@@ -54,6 +54,8 @@ class ClipboardStore:
             if not policy[direction]['enabled']:
                 return False
             amounts[direction] += count
+        if not any(amounts.values()):
+            return True
         with self.connect() as db:
             for direction, count in amounts.items():
                 rule = policy[direction]

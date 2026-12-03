@@ -52,6 +52,9 @@ def test_browser_renders_guest_accepts_input_and_reconnects(certificates, monkey
     authenticated_channels = []
     failures = []
     received_clipboards = queue.Queue()
+    clipboard_request_ready = threading.Event()
+    clipboard_request_ready.set()
+    repeat_clipboard_request = threading.Event()
     received_inputs = queue.Queue()
     received_resizes = queue.Queue()
     received_files = queue.Queue()
@@ -156,12 +159,17 @@ def test_browser_renders_guest_accepts_input_and_reconnects(certificates, monkey
                                         send_agent(stream, agent_message(7, clipboard_formats))
                                 elif agent_kind == 7:  # client offers text
                                     assert agent_body == clipboard_formats
+                                    assert clipboard_request_ready.wait(10)
                                     send_agent(stream, agent_message(8, clipboard_formats))
                                 elif agent_kind == 4:
                                     assert agent_body[:len(clipboard_formats)] == clipboard_formats
                                     received_clipboards.put(agent_body[len(clipboard_formats):].decode())
-                                    # A later guest copy replaces ownership, as in a real desktop.
-                                    send_agent(stream, agent_message(7, clipboard_formats))
+                                    if repeat_clipboard_request.is_set():
+                                        repeat_clipboard_request.clear()
+                                        send_agent(stream, agent_message(8, clipboard_formats))
+                                    else:
+                                        # A later guest copy replaces ownership, as in a real desktop.
+                                        send_agent(stream, agent_message(7, clipboard_formats))
                                 elif agent_kind == 10:  # file transfer start
                                     task_id = struct.unpack_from("<I", agent_body)[0]
                                     metadata = agent_body[4:].rstrip(b"\x00").decode("utf-8")
@@ -619,8 +627,19 @@ def test_browser_renders_guest_accepts_input_and_reconnects(certificates, monkey
                                                   clipboard_to_vm_reset="limited-test", clipboard_from_vm_reset="limited-test")
                         expect(page.locator("#clipboard-remaining")).to_contain_text("0 / 2,000")
                         expect(page.locator("#clipboard-auto-to")).to_be_disabled()
+                        rows = page.locator("#clipboard-remaining tbody tr")
+                        send = page.get_by_role("button", name="Copy to VM", exact=True)
                         page.locator("#clipboard-send").fill("Text for Windows")
-                        page.get_by_role("button", name="Copy to VM", exact=True).click()
+                        clipboard_request_ready.clear()
+                        repeat_clipboard_request.set()
+                        try:
+                            send.click()
+                            expect(rows.nth(0)).to_contain_text("16 / 2,000")
+                            expect(send).to_be_disabled()
+                            assert received_clipboards.empty()
+                        finally:
+                            clipboard_request_ready.set()
+                        assert received_clipboards.get(timeout=5) == "Text for Windows"
                         assert received_clipboards.get(timeout=5) == "Text for Windows"
                         receive = page.get_by_role("button", name="Get VM text", exact=True)
                         expect(receive).to_be_enabled()
@@ -633,10 +652,9 @@ def test_browser_renders_guest_accepts_input_and_reconnects(certificates, monkey
                         guest_clipboard = "Text from Windows"
                         receive.click()
                         expect(page.locator("#clipboard-receive")).to_have_value(guest_clipboard)
-                        rows = page.locator("#clipboard-remaining tbody tr")
                         expect(rows.nth(0)).to_contain_text("16 / 2,000")
                         expect(rows.nth(1)).to_contain_text("17 / 2,000")
-                        send = page.get_by_role("button", name="Copy to VM", exact=True)
+                        expect(send).to_be_enabled(timeout=8000)
                         page.locator("#clipboard-send").fill("😀" * 1985)
                         expect(send).to_be_disabled()
                         expect(page.locator("#clipboard-status")).not_to_contain_text("characters remain")

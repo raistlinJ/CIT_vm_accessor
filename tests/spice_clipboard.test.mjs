@@ -212,3 +212,16 @@ test('client allowance counts Unicode characters and disabled directions cannot 
   client.clipboardPolicy.to_vm.enabled = false;
   assert.throws(() => client.offerClipboard('x'), /disabled/);
 });
+
+test('approved text can answer repeated guest requests after the allowance is spent', () => {
+  const client = peer();
+  client.clipboardPolicy = {to_vm: {enabled: true, limit: 2, remaining: 0}};
+  assert.equal(client.offerClipboard('é😀', {approved: true}), true);
+  client.inject(8, u32(0, 1));
+  client.inject(8, u32(0, 1));
+  assert.equal(client.sent.length, 3);
+  for (const message of client.sent.slice(1)) {
+    assert.equal(message.kind, 4);
+    assert.deepEqual(message.bytes, concat(u32(0, 1), utf8.encode('é😀')));
+  }
+});

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
+import hashlib
 import json
 import struct
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from clipboard_wire import ClipboardWire, packet
 import main
 from test_spice import client, response
 from test_vm_files import vm_resources
-from spice_bridge import SpiceBridge, Grant
+from spice_bridge import SpiceBridge, Grant, session_owner
 from test_transfer_policy import handshake
 
 
@@ -59,6 +60,38 @@ def test_screenshot_policy_is_independent_of_clipboard_storage(client, value, al
     assert result.status_code == 503
     assert result.json['screenshot'] is allowed
     assert result.headers['Cache-Control'] == 'no-store'
+
+
+def test_copy_to_vm_charges_on_offer_and_applies_a_five_second_cooldown(client, tmp_path, monkeypatch):
+    bridge = SpiceBridge(lambda _: session_owner('test-ticket'))
+    grant = Grant(None, session_owner('test-ticket'), 'http://localhost', 0, vmid=101, connections={object()})
+    bridge.grants['console'] = grant
+    monkeypatch.setattr(main, 'spice_bridge', bridge)
+    monkeypatch.setitem(main.app.config, 'CHECKOUT_DATA_DIR', str(tmp_path))
+    client.get('/console/spice/101')
+    with client.session_transaction() as session:
+        csrf = session['spice_csrf']
+    headers = {'X-Console-CSRF': csrf, 'X-Console-Grant': 'console', 'Origin': 'http://localhost'}
+    route = '/api/spice/101/clipboard/offer'
+    rules = policy()
+    store = ClipboardStore(tmp_path)
+    def used():
+        return store.snapshot('node-a.example.test:8006', 101, rules)['to_vm']['used']
+    text = 'é😀'.encode()
+    with patch.object(main, 'read_vm_clipboard', return_value=rules), patch.object(main.time, 'monotonic', return_value=100) as clock:
+        assert client.post('/api/spice/102/clipboard/offer', data=text, headers=headers).status_code == 403
+        assert client.post(route, data=text, headers=headers).status_code == 204
+        assert used() == 2
+        assert grant.clipboard_offer == hashlib.sha256(text).digest()
+        clock.return_value = 104.9
+        assert client.post(route, data=text, headers=headers).status_code == 429
+        assert used() == 2
+        clock.return_value = 105
+        assert client.post(route, data=b'too long', headers=headers).status_code == 409
+        assert used() == 2
+        assert grant.clipboard_offer == hashlib.sha256(text).digest()
+        assert client.post(route, data=b'abc', headers=headers).status_code == 204
+        assert used() == 5
 
 
 def test_explicit_disabled_direction_and_its_limit_are_preserved():
@@ -125,7 +158,7 @@ def test_wire_waits_for_complete_unicode_text_and_preserves_fragments(server, di
         assert not ready and events is None
         credits.append(credit)
     _, credit, events = wire.prepare(frames[-1], kind)
-    assert events == [(direction, 3)]
+    assert events == [(direction, 3 if server else 0)]
     assert wire.finish(True) == (frames, None)
     assert wire.debt == 2
     token_kind = 108 if server else 110
@@ -138,13 +171,15 @@ def test_wire_rejects_without_forwarding_text_and_reimburses_all_tokens():
     client, server = peers()
     raw = agent(4, struct.pack('<II', 0, 1)+b'private text')
     assert client.prepare(packet(107, raw[:21]), 107)[1]
-    assert client.prepare(packet(107, raw[21:]), 107)[2] == [('to_vm', 12)]
+    assert client.prepare(packet(107, raw[21:]), 107)[2] == [('to_vm', 0)]
+    assert client.to_vm_digests == {hashlib.sha256(b'private text').digest()}
     frames, credit = client.finish(False)
     assert not frames and credit == packet(110, struct.pack('<I', 1))
     assert client.debt == 0
+    assert not client.to_vm_digests
     # A rejected transfer must not prevent subsequent permitted messages.
     raw = agent(4, struct.pack('<II', 0, 1)+b'ok')
-    assert client.prepare(packet(107, raw), 107)[2] == [('to_vm', 2)]
+    assert client.prepare(packet(107, raw), 107)[2] == [('to_vm', 0)]
     assert client.finish(True)[0] == [packet(107, raw)]
 
 
@@ -203,7 +238,7 @@ def test_clipboard_framing_uses_selection_only_when_both_peers_support_it(client
         assert wire.finish(True)[0] == [grab]
         wire.requested = True
         clipboard = packet(kind, agent(4, prefix + struct.pack('<I', 1) + text))
-        assert wire.prepare(clipboard, kind)[2] == [(direction, len(text.decode('utf-8')))]
+        assert wire.prepare(clipboard, kind)[2] == [(direction, len(text.decode('utf-8')) if wire.server else 0)]
         assert wire.finish(True)[0] == [clipboard]
         release = packet(kind, agent(9, prefix))
         assert wire.prepare(release, kind)[2] == [(direction, 0)]
@@ -242,8 +277,8 @@ def test_bridge_enforces_both_directions_without_closing_console(tmp_path):
         checked = asyncio.Queue()
         store = ClipboardStore(tmp_path)
         rule = policy()
-        def authorize(events):
-            allowed = store.consume('cluster', 101, rule, events)
+        def authorize(events, *, automatic):
+            allowed = not automatic and store.consume('cluster', 101, rule, events)
             loop.call_soon_threadsafe(checked.put_nowait, (events, allowed))
             return allowed
         class Browser:
@@ -266,7 +301,8 @@ def test_bridge_enforces_both_directions_without_closing_console(tmp_path):
             async def wait_closed(self): pass
         browser, reader, writer = Browser(), Reader(), Writer()
         bridge = SpiceBridge(lambda _: 'owner')
-        grant = Grant(None, 'owner', 'origin', 0, clipboard_check=authorize)
+        grant = Grant(None, 'owner', 'origin', 0, clipboard_check=authorize, clipboard_offer=hashlib.sha256(b'hello').digest())
+        assert store.consume('cluster', 101, rule, [('to_vm', 5)])
         async def tunnel(target): return reader, writer
         async def take(queue): return await asyncio.wait_for(queue.get(), 3)
         with patch.object(bridge, '_lookup', return_value=grant), patch('spice_bridge.open_tunnel', tunnel):
@@ -280,18 +316,21 @@ def test_bridge_enforces_both_directions_without_closing_console(tmp_path):
                 caps = agent(6, struct.pack('<II', 0, 64))
                 browser.incoming.put_nowait(packet(107, caps)); await take(writer.outgoing)
                 reader.incoming.put_nowait(packet(109, caps)); await take(browser.outgoing)
-                # Allow exactly five characters across fragmented client packets.
+                # Allow the already charged offer, even with zero remaining.
                 body = agent(4, struct.pack('<II', 0, 1)+b'hello')
                 browser.incoming.put_nowait(packet(107, body[:22]))
                 assert await take(browser.outgoing) == packet(110, struct.pack('<I', 1))
                 assert writer.outgoing.empty()
                 browser.incoming.put_nowait(packet(107, body[22:]))
-                assert await take(checked) == ([('to_vm', 5)], True)
+                assert await take(checked) == ([('to_vm', 0)], True)
                 await take(writer.outgoing); await take(writer.outgoing)
-                # Further client text is dropped; the display stays connected.
+                browser.incoming.put_nowait(packet(107, body))
+                assert await take(checked) == ([('to_vm', 0)], True)
+                assert await take(writer.outgoing) == packet(107, body)
+                # Different, unapproved text is dropped; the display stays connected.
                 blocked = packet(107, agent(4, struct.pack('<II', 0, 1)+b'x'))
                 browser.incoming.put_nowait(blocked)
-                assert await take(checked) == ([('to_vm', 1)], False)
+                assert await take(checked) == ([('to_vm', 0)], False)
                 assert await take(browser.outgoing) == packet(110, struct.pack('<I', 1))
                 assert writer.outgoing.empty()
                 # An explicit VM receive request permits the reverse transfer.

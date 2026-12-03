@@ -3,6 +3,7 @@
 Credits for buffered agent packets prevent a large clipboard from exhausting the
 sender's token window. Matching later recipient credits are consumed locally.
 """
+import hashlib
 import struct
 from spice_policy import SpicePolicyError
 
@@ -21,6 +22,7 @@ class ClipboardWire:
         self.agent = bytearray()
         self.frames = []
         self.events = []
+        self.to_vm_digests = set()
         self.credited = 0
         self.debt = 0
         self.caps = 0
@@ -162,12 +164,18 @@ class ClipboardWire:
                             self.events.append((direction, -1))
                             continue
                         try:
-                            count = len(text.decode('utf-8'))
+                            decoded = text.decode('utf-8')
                         except UnicodeDecodeError:
                             # The agent stream is still framed correctly. Deny
                             # this transfer without closing the console.
                             self.events.append((direction, -1))
                             continue
+                        if self.server:
+                            count = len(decoded)
+                        else:
+                            # AccessForge charges the explicit offer. SPICE may
+                            # ask for the same text again on every guest paste.
+                            self.to_vm_digests.add(hashlib.sha256(text).digest())
                 self.events.append((direction, count))
         if self.agent:
             self.credited += 1
@@ -187,4 +195,5 @@ class ClipboardWire:
             # the final packet and retire debts for the earlier buffered ones.
             credit = packet(108 if self.server else 110, struct.pack('<I', len(self.frames)-self.credited))
         self.frames, self.events, self.credited, self.request_peer = [], [], 0, False
+        self.to_vm_digests.clear()
         return frames, credit

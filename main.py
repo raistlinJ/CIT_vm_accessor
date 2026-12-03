@@ -11,6 +11,7 @@ import requests
 import time
 import secrets
 import hmac
+import hashlib
 import ipaddress
 import socket
 import ssl
@@ -23,6 +24,7 @@ from spice_bridge import SpiceBridge, Target, session_owner
 from transfer_policy import parse_transfer_policy, parse_accessforge_metadata
 from clipboard_policy import parse_clipboard_policy
 from clipboard_store import ClipboardStore
+from clipboard_wire import MAX_CLIPBOARD_BYTES
 from sign_in_store import SignInStore
 from project_metadata import collect_project_metadata
 import concurrent.futures
@@ -62,6 +64,7 @@ How it works
 """
 
 MAX_VM_FILE_BYTES = 1024 * 1024 * 1024
+CLIPBOARD_COPY_COOLDOWN = 5
 SIGN_IN_PRESENCE_TTL = 150
 
 PROXMOX_HOST = os.environ.get("PROXMOX_HOST", "127.0.0.1").strip()
@@ -1743,6 +1746,46 @@ def vm_clipboard_usage(vmid):
   return result
 
 
+@app.post('/api/spice/<int:vmid>/clipboard/offer')
+@require_session(api=True)
+def vm_clipboard_offer(vmid):
+  rejected = validate_console_request()
+  if rejected is not None:
+    return rejected
+  ticket = session['pve_ticket']
+  origin = f'{request.scheme}://{request.host}'
+  grant = spice_bridge.clipboard_grant(request.headers.get('X-Console-Grant', ''), session_owner(ticket), origin, vmid)
+  if grant is None:
+    return jsonify(error='The console session is unavailable. Reconnect and try again.'), 403
+
+  payload = request.stream.read(MAX_CLIPBOARD_BYTES + 1)
+  if len(payload) > MAX_CLIPBOARD_BYTES:
+    return jsonify(error='Clipboard text is limited to 1 MiB. Send a smaller selection.'), 413
+  try:
+    characters = len(payload.decode('utf-8'))
+  except UnicodeDecodeError:
+    return jsonify(error='Clipboard text must be valid UTF-8.'), 400
+
+  with grant.clipboard_offer_lock:
+    if time.monotonic() < grant.clipboard_ready_at:
+      return jsonify(error='Wait five seconds between copies to the VM.'), 429
+    try:
+      cookies = {'PVEAuthCookie': ticket}
+      headers = {'CSRFPreventionToken': session.get('pve_csrf')}
+      policy = read_vm_clipboard(vmid, cookies, headers, proxmox_get)
+      if not policy['to_vm']['enabled']:
+        return jsonify(error='Client to VM clipboard access is disabled.'), 403
+      cluster = proxmox_cluster_key(session.get('pve_host', PROXMOX_HOST), session.get('pve_port', PROXMOX_PORT))
+      if not clipboard_store().consume(cluster, vmid, policy, [('to_vm', characters)]):
+        return jsonify(error='The text exceeds the remaining clipboard allowance.'), 409
+    except (requests.RequestException, ValueError, KeyError, TypeError, StopIteration, OSError, sqlite3.Error):
+      return jsonify(error='Clipboard allowance is unavailable. Try again.'), 503
+    # Keep only the digest to match future SPICE requests for the paid offer.
+    grant.clipboard_offer = hashlib.sha256(payload).digest()
+    grant.clipboard_ready_at = time.monotonic() + CLIPBOARD_COPY_COOLDOWN
+  return '', 204
+
+
 def resolve_proxmox_addresses(host):
   try:
     return {ipaddress.ip_address(host)}
@@ -2157,16 +2200,18 @@ def spice_session(vmid):
         return False
     usage_store = clipboard_store()
     usage_cluster = proxmox_cluster_key(session.get('pve_host', PROXMOX_HOST), session.get('pve_port', PROXMOX_PORT))
-    def clipboard_check(events):
+    def clipboard_check(events, *, automatic=False):
       try:
         current_policy = read_vm_clipboard(vmid, cookies, headers, background_get)
+        if automatic and any(rule['limit'] is not None for rule in current_policy.values()):
+          return False
         return usage_store.consume(usage_cluster, vmid, current_policy, events)
       except Exception:
         logger.warning('Clipboard transfer denied: policy or usage unavailable for VM %s', vmid)
         return False
     token = spice_bridge.issue(target, session_owner(session["pve_ticket"]), origin,
                                upload_allowed=policy["file_upload"], upload_check=upload_check,
-                               clipboard_check=clipboard_check)
+                               clipboard_check=clipboard_check, vmid=vmid)
     result = jsonify(websocket=f"/spice/ws?token={token}", password=config["password"],
                      title=config.get("title", f"VM {vmid}"), node=node, fallback=fallback,
                      file_upload=policy["file_upload"], file_download=policy["file_download"])

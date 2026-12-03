@@ -176,6 +176,10 @@ class Grant:
     upload_allowed: bool = False
     upload_check: object = None
     clipboard_check: object = None
+    vmid: int | None = None
+    clipboard_offer: bytes | None = None
+    clipboard_ready_at: float = 0
+    clipboard_offer_lock: object = field(default_factory=threading.Lock)
 
 
 class SpiceBridge:
@@ -194,7 +198,7 @@ class SpiceBridge:
     def running(self):
         return self.thread is not None and self.thread.is_alive() and self.server is not None
 
-    def issue(self, target, owner, origin, *, upload_allowed=False, upload_check=None, clipboard_check=None):
+    def issue(self, target, owner, origin, *, upload_allowed=False, upload_check=None, clipboard_check=None, vmid=None):
         now = time.monotonic()
         with self.lock:
             self._prune(now)
@@ -205,8 +209,15 @@ class SpiceBridge:
             # QEMU expires newly issued SPICE passwords after 30 seconds.
             self.grants[token] = Grant(target, owner, origin, now + 25,
                                        upload_allowed=upload_allowed, upload_check=upload_check,
-                                       clipboard_check=clipboard_check)
+                                       clipboard_check=clipboard_check, vmid=vmid)
         return token
+
+    def clipboard_grant(self, token, owner, origin, vmid):
+        with self.lock:
+            grant = self.grants.get(token)
+            if grant and grant.owner == owner and grant.origin == origin and grant.vmid == vmid and grant.connections:
+                return grant
+        return None
 
     def _prune(self, now):
         for token, grant in list(self.grants.items()):
@@ -268,7 +279,8 @@ class SpiceBridge:
                     if credit:
                         await reimburse(credit)
                     if events is not None:
-                        allowed = not events or await asyncio.to_thread(grant.clipboard_check, events)
+                        automatic = any(digest != grant.clipboard_offer for digest in wire.to_vm_digests)
+                        allowed = not events or await asyncio.to_thread(grant.clipboard_check, events, automatic=automatic)
                         frames, credit = wire.finish(allowed)
                         if credit:
                             await reimburse(credit)

@@ -1,5 +1,5 @@
 import { sendCtrlAltDel } from './vendor/spice-html5/src/main.js';
-import { ClipboardSpiceConnection, clipboardExceedsAllowance } from './spice-clipboard.js?v=20261119-clipboard-silent-limit';
+import { ClipboardSpiceConnection, MAX_CLIPBOARD_BYTES, clipboardExceedsAllowance } from './spice-clipboard.js?v=20261203-clipboard-copy';
 import { ClipboardSync, clipboardAccessHelp } from './spice-clipboard-sync.js?v=20261119-compact-clipboard';
 import { Constants } from './vendor/spice-html5/src/enums.js';
 import { handle_mousewheel } from './vendor/spice-html5/src/inputs.js';
@@ -189,6 +189,8 @@ if (clipboardRemaining?.tagName === 'P') {
 let clipboardPolicy = null;
 let clipboardUsageRequest = null;
 let clipboardSendPending = false;
+let clipboardSendCooldown = null;
+let clipboardOfferGrant = null;
 
 function clipboardLimited() {
   return !clipboardPolicy || Object.values(clipboardPolicy).some(rule => rule.limit !== null);
@@ -236,7 +238,10 @@ function updateClipboardAvailability() {
   const messages = rules.flatMap((rule, index) => {
     const label = index === 0 ? 'Client → VM' : 'VM → client';
     if (!rule.enabled) return [`${label} clipboard is disabled by this VM’s settings.`];
-    if (rule.remaining === 0) return [`${label} clipboard is blocked because its character allowance has been used up.`];
+    if (rule.remaining === 0) {
+      if (index === 0) return ['The client → VM allowance is used up. You can still paste text already in the VM clipboard.'];
+      return [`${label} clipboard is blocked because its character allowance has been used up.`];
+    }
     return [];
   });
   if (available && !connection?.clipboardReady) {
@@ -251,8 +256,9 @@ function updateClipboardAvailability() {
 
 function updateClipboardSendButton() {
   const rule = clipboardPolicy?.to_vm;
-  clipboardSendButton.disabled = clipboardSendPending || !connection?.clipboardReady || !rule?.enabled || rule.remaining === 0 ||
+  clipboardSendButton.disabled = clipboardSendPending || clipboardSendCooldown !== null || !connection?.clipboardReady || !rule?.enabled || rule.remaining === 0 ||
     clipboardExceedsAllowance(clipboardSend.value, rule.remaining);
+  clipboardSendButton.title = clipboardSendCooldown !== null ? 'Wait five seconds between copies to the VM' : 'Copy text to the VM clipboard';
 }
 
 function applyClipboardPolicy() {
@@ -725,6 +731,7 @@ function showStatus(message, error = false, code = '') {
 function stop() {
   generation++;
   clipboardSendPending = false;
+  clipboardOfferGrant = null;
   clipboardUsageRequest?.controller.abort();
   clipboardUsageRequest = null;
   screenshotAllowed = false;
@@ -856,6 +863,7 @@ async function connect(waitForRunningUntil = 0) {
     document.title = `${config.title} · AccessForge`;
     const url = new URL(config.websocket, window.location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    clipboardOfferGrant = url.searchParams.get('token');
     connection = new ClipboardSpiceConnection({
       clipboardPolicy: clipboardPolicy || {to_vm: {enabled:false, remaining:0}, from_vm: {enabled:false, limit:0, remaining:0}},
       networkObserver: networkMetrics.observer,
@@ -1064,21 +1072,35 @@ clipboardPaste.addEventListener('click', async () => {
   }
 });
 clipboardSendButton.addEventListener('click', async () => {
-  if (clipboardSendPending) return;
+  if (clipboardSendButton.disabled) return;
   const attempt = generation;
+  const text = clipboardSend.value;
   clipboardSendPending = true;
+  updateClipboardSendButton();
   try {
-    clipboardSendButton.disabled = true;
-    const verified = await refreshClipboardUsage();
-    if (attempt !== generation) return;
-    if (!verified) throw new Error('Clipboard allowance is unavailable. Try again.');
-    if (!connection) throw new Error('Connect to the VM first.');
-    if (!connection.offerClipboard(clipboardSend.value)) {
-      showClipboardStatus('');
-      return;
+    if (!connection?.clipboardReady || !clipboardOfferGrant) throw new Error('Connect to the VM first.');
+    const payload = new TextEncoder().encode(text);
+    if (payload.length > MAX_CLIPBOARD_BYTES) {
+      throw new Error('Clipboard text is limited to 1 MiB. Send a smaller selection.');
     }
-    clipboardSync.rememberHost(clipboardSend.value);
+    const response = await fetch(`/api/spice/${document.body.dataset.vmid}/clipboard/offer`, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', body: payload,
+      headers: {'X-Console-CSRF': document.body.dataset.csrf, 'X-Console-Grant': clipboardOfferGrant},
+    });
+    if (attempt !== generation) return;
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      void refreshClipboardUsage();
+      throw new Error(result.error || 'Clipboard allowance is unavailable. Try again.');
+    }
+    clipboardSendCooldown = setTimeout(() => {
+      clipboardSendCooldown = null;
+      updateClipboardSendButton();
+    }, 5000);
+    connection.offerClipboard(text, {approved: true});
+    clipboardSync.rememberHost(text);
     showClipboardStatus('Click inside the VM and paste the text.');
+    void refreshClipboardUsage();
   } catch (error) {
     if (attempt === generation) showClipboardStatus(error.message, true);
   } finally {
