@@ -19,8 +19,9 @@ Reusing text already received by the browser uses no additional allowance.
 
 Counts live in `clipboard_usage.sqlite3` under `CHECKOUT_DATA_DIR` (default:
 `data` beside the app). Preserve this volume across restarts and share it across
-workers for this deployment. SCE-web can read usage through its saved AccessForge
-administrator connection. The clipboard administration endpoints work even when
+workers for this deployment. SCE-web reads usage with the Proxmox login or API
+token used by VM Manager. The credentials need `Sys.Modify` on `/` in the same
+Proxmox cluster. The clipboard administration endpoints work even when
 account checkout is disabled. SCE-web resets both directions by updating reset
 identifiers in VM Notes; changing a limit or signing out does not reset usage.
 

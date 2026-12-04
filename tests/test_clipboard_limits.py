@@ -271,6 +271,38 @@ def test_admin_usage_requires_admin_auth_and_reports_current_policy(tmp_path, mo
         assert result.json['usage']['101']['to_vm']['remaining'] == 2
 
 
+@pytest.mark.parametrize(('headers', 'upstream_auth'), [
+    ({'Authorization': 'PVEAPIToken=test@pam!refresh=example'},
+     {'headers': {'Authorization': 'PVEAPIToken=test@pam!refresh=example'}}),
+    ({'X-AccessForge-Proxmox-Ticket': 'admin-ticket'}, {'cookies': {'PVEAuthCookie': 'admin-ticket'}}),
+])
+def test_admin_usage_accepts_proxmox_refresh_credentials(tmp_path, monkeypatch, headers, upstream_auth):
+    monkeypatch.setitem(main.app.config, 'CHECKOUT_DATA_DIR', str(tmp_path))
+    monkeypatch.setitem(main.app.config, 'CHECKOUT_PROXMOX_HOST', 'pve.example')
+    monkeypatch.setitem(main.app.config, 'CHECKOUT_PROXMOX_PORT', '8006')
+    notes = json.dumps({'AccessForge': {'clipboard_id': 'shared-vm', 'clipboard_to_vm_limit': 5}})
+    assert ClipboardStore(tmp_path).consume('cluster', 101, policy(), [('to_vm', 3)])
+    route = '/api/admin/clipboard/usage'
+    query = {'vmids': [101], 'cluster': {'host': 'pve.example', 'port': 8006}}
+    with main.app.test_client() as client:
+        assert client.post(route, json=query).status_code == 401
+        with patch.object(main.requests, 'get', return_value=response({'/': {}})) as upstream:
+            assert client.post(route, headers=headers, json=query).status_code == 403
+        upstream.assert_called_once()
+        replies = [response({'/': {'Sys.Modify': 1}}), vm_resources(), response({'description': notes})]
+        with patch.object(main.requests, 'get', side_effect=replies) as upstream:
+            result = client.post(route, headers=headers, json=query)
+        assert result.status_code == 200 and result.json['usage']['101']['to_vm']['remaining'] == 2
+        assert result.json['cluster'] == query['cluster']
+        for request in upstream.call_args_list:
+            for key, value in upstream_auth.items():
+                assert request.kwargs[key] == value
+        with patch.object(main.requests, 'get', return_value=response({'/': {'Sys.Modify': 1}})) as upstream:
+            query['cluster']['port'] += 1
+            assert client.post(route, headers=headers, json=query).status_code == 409
+        upstream.assert_called_once()
+
+
 def test_bridge_enforces_both_directions_without_closing_console(tmp_path):
     async def run():
         loop = asyncio.get_running_loop()

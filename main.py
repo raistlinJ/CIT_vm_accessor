@@ -1837,7 +1837,7 @@ def sign_in_cluster_addresses(host, port, requested, upstream_auth):
   return {'host': requested_host, 'port': requested_port}, scopes
 
 
-def sign_in_admin_auth():
+def accessforge_admin_auth(purpose):
   from account_checkout import authenticate_admin, backend_url
 
   token = request.headers.get('Authorization', '')
@@ -1860,14 +1860,14 @@ def sign_in_admin_auth():
   except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError):
     raise CheckoutError('Could not verify the Proxmox credentials used for Refresh.', 502) from None
   if not isinstance(permissions, dict) or 'Sys.Modify' not in permissions:
-    raise CheckoutError('The Proxmox credentials used for Refresh need Sys.Modify on / to view sign-in status.', 403)
+    raise CheckoutError(f'The Proxmox credentials used for Refresh need Sys.Modify on / to view {purpose}.', 403)
   return upstream_auth
 
 
 @app.post('/api/admin/sign-ins/latest')
 def admin_latest_sign_ins():
   try:
-    upstream_auth = sign_in_admin_auth()
+    upstream_auth = accessforge_admin_auth('sign-in status')
     if request.content_length is not None and request.content_length > 1024 * 1024:
       return jsonify(error='Sign-in lookup request is too large.'), 413
     body = request.get_json(silent=True)
@@ -1913,33 +1913,49 @@ def admin_clipboard_status():
     return jsonify(error=exc.message), exc.status
 
 
-@app.get('/api/admin/clipboard/usage')
+@app.route('/api/admin/clipboard/usage', methods=['GET', 'POST'])
 def admin_clipboard_usage():
   from account_checkout import authenticate_admin, backend_url
-  from checkout_store import CheckoutError
   try:
-    principal = authenticate_admin()
-    vmids = [int(value) for value in request.args.get('vmids', '').split(',') if value]
-    if not vmids or len(vmids) > 500 or any(vmid <= 0 for vmid in vmids):
-      return jsonify(error='Provide 1 to 500 VM IDs'), 400
     host, port = app.config['CHECKOUT_PROXMOX_HOST'], app.config['CHECKOUT_PROXMOX_PORT']
+    if request.method == 'POST':
+      upstream_auth = accessforge_admin_auth('clipboard usage')
+      if request.content_length is not None and request.content_length > 32768:
+        return jsonify(error='Clipboard usage request is too large.'), 413
+      body = request.get_json(silent=True)
+      if not isinstance(body, dict):
+        return jsonify(error='A JSON object is required.'), 400
+      vmids = body.get('vmids')
+      requested_cluster = body.get('cluster')
+    else:
+      upstream_auth = {'cookies': {'PVEAuthCookie': authenticate_admin()['ticket']}}
+      raw_vmids = request.args.get('vmids', '').split(',')
+      try:
+        vmids = [int(value) for value in raw_vmids if value]
+      except ValueError:
+        vmids = None
+      requested_cluster = None
+    if (not isinstance(vmids, list) or not 1 <= len(vmids) <= 500 or
+        any(type(vmid) is not int or vmid <= 0 for vmid in vmids)):
+      return jsonify(error='Provide 1 to 500 VM IDs'), 400
+    cluster_address, _ = sign_in_cluster_addresses(host, port, requested_cluster, upstream_auth)
     cluster = proxmox_cluster_key(host, port)
-    cookies = {'PVEAuthCookie': principal['ticket']}
     resources = None
     def fetch(path, **kwargs):
       nonlocal resources
       if path == '/cluster/resources' and resources is not None:
         return resources
-      response = requests.get(backend_url()+path, verify=app.config['CHECKOUT_PROXMOX_VERIFY'], allow_redirects=False, **kwargs)
+      response = requests.get(backend_url()+path, verify=app.config['CHECKOUT_PROXMOX_VERIFY'],
+                              allow_redirects=False, timeout=kwargs['timeout'], params=kwargs.get('params'), **upstream_auth)
       if path == '/cluster/resources':
         resources = response
       return response
     store = clipboard_store()
     result = {}
     for vmid in dict.fromkeys(vmids):
-      policy = read_vm_clipboard(vmid, cookies, {}, fetch)
+      policy = read_vm_clipboard(vmid, {}, {}, fetch)
       result[str(vmid)] = store.snapshot(cluster, vmid, policy)
-    response = jsonify(usage=result, cluster={'host': host, 'port': port})
+    response = jsonify(usage=result, cluster=cluster_address)
     response.headers['Cache-Control'] = 'no-store'
     return response
   except CheckoutError as exc:
